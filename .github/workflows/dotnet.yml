@@ -2,7 +2,7 @@ name: .NET Build and Deploy
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, fix/webdeploy-pipeline ]
   pull_request:
     branches: [ main ]
 
@@ -50,7 +50,25 @@ jobs:
         with:
           name: CerebralOps-Net-publish
           path: CerebralOps-Net-publish.zip
+      - name: Verify Web Deploy access (read-only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/webdeploy-pipeline'
+        shell: pwsh
+        env:
+          PLESK_DEPLOY_PASSWORD: ${{ secrets.PLESK_DEPLOY_PASSWORD }}
+        run: |
+          if (-not $env:PLESK_DEPLOY_PASSWORD) { throw 'Deployment secret is missing.' }
+          $cmd = Get-Command msdeploy.exe -ErrorAction SilentlyContinue
+          $path = if ($cmd) { $cmd.Source } else {
+            @("$env:ProgramFiles\IIS\Microsoft Web Deploy V3\msdeploy.exe", "${env:ProgramFiles(x86)}\IIS\Microsoft Web Deploy V3\msdeploy.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $path) { throw 'Web Deploy executable not found.' }
+          $password = $env:PLESK_DEPLOY_PASSWORD.Replace("'", "''")
+          $source = "-source:contentPath=cerebralops.in,computerName=https://cerebralops.in:8172/msdeploy.axd?site=cerebralops.in,userName=cerebral,password='$password',authType=Basic"
+          & $path '-verb:dump' $source *> $null
+          if ($LASTEXITCODE -ne 0) { throw "Read-only Web Deploy check failed (exit $LASTEXITCODE). Check TLS, credentials and provider permissions." }
+          Write-Host 'Read-only Web Deploy check passed.'
       - name: Deploy to AccuWeb Plesk
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           PLESK_DEPLOY_PASSWORD: ${{ secrets.PLESK_DEPLOY_PASSWORD }}
@@ -68,7 +86,7 @@ jobs:
           }
           $publishPath = (Resolve-Path ./publish).Path
           $source = "-source:contentPath=$publishPath"
-          $destination = '-dest:auto,computerName=https://64.27.52.66:8172/msdeploy.axd?site=cerebralops.in,userName=cerebral,password=' + $env:PLESK_DEPLOY_PASSWORD + ',authType=Basic'
-          $arguments = @('-verb:sync', $source, $destination, '-allowUntrusted', '-enableRule:AppOffline')
+          $destination = '-dest:auto,computerName=https://cerebralops.in:8172/msdeploy.axd?site=cerebralops.in,userName=cerebral,password=' + $env:PLESK_DEPLOY_PASSWORD + ',authType=Basic'
+          $arguments = @('-verb:sync', $source, $destination, '-enableRule:AppOffline')
           $process = Start-Process -FilePath $msdeployPath -ArgumentList $arguments -Wait -NoNewWindow -PassThru
           if ($process.ExitCode -ne 0) { throw "msdeploy failed with exit code $($process.ExitCode)." }
