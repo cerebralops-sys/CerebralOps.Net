@@ -64,8 +64,15 @@ jobs:
           if (-not $path) { throw 'Web Deploy executable not found.' }
           $password = $env:PLESK_DEPLOY_PASSWORD.Replace("'", "''")
           $source = "-source:contentPath=cerebralops.in,computerName=https://cerebralops.in:8172/msdeploy.axd?site=cerebralops.in,userName=cerebral,password='$password',authType=Basic"
-          & $path '-verb:dump' $source *> $null
-          if ($LASTEXITCODE -ne 0) { throw "Read-only Web Deploy check failed (exit $LASTEXITCODE). Check TLS, credentials and provider permissions." }
+          $output = & $path '-verb:dump' $source 2>&1 | Out-String
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) {
+            $codes = [regex]::Matches($output, 'ERROR_[A-Z0-9_]+|\b(?:401|403|404|500|503)\b') | ForEach-Object { $_.Value } | Select-Object -Unique
+            if ($codes) { Write-Host ('Web Deploy diagnostic codes: ' + ($codes -join ', ')) }
+            if ($output -match 'certificate|SSL|TLS|trust relationship') { Write-Host 'TLS/certificate-related diagnostic detected.' }
+            if ($output -match 'could not resolve|name resolution|remote name') { Write-Host 'DNS resolution diagnostic detected.' }
+            throw "Read-only Web Deploy check failed (exit $exit)."
+          }
           Write-Host 'Read-only Web Deploy check passed.'
       - name: Deploy to AccuWeb Plesk
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
