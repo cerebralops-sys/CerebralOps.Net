@@ -50,7 +50,32 @@ jobs:
         with:
           name: CerebralOps-Net-publish
           path: CerebralOps-Net-publish.zip
+      - name: Verify Web Deploy access (read-only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          PLESK_DEPLOY_PASSWORD: ${{ secrets.PLESK_DEPLOY_PASSWORD }}
+        run: |
+          if (-not $env:PLESK_DEPLOY_PASSWORD) { throw 'Deployment secret is missing.' }
+          $cmd = Get-Command msdeploy.exe -ErrorAction SilentlyContinue
+          $path = if ($cmd) { $cmd.Source } else {
+            @("$env:ProgramFiles\IIS\Microsoft Web Deploy V3\msdeploy.exe", "${env:ProgramFiles(x86)}\IIS\Microsoft Web Deploy V3\msdeploy.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $path) { throw 'Web Deploy executable not found.' }
+          $password = $env:PLESK_DEPLOY_PASSWORD.Replace("'", "''")
+          $source = "-source:contentPath=cerebralops.in,computerName=https://cerebralops.in:8172/msdeploy.axd?site=cerebralops.in,userName=cerebral,password='$password',authType=Basic"
+          $output = & $path '-verb:dump' $source 2>&1 | Out-String
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) {
+            $codes = [regex]::Matches($output, 'ERROR_[A-Z0-9_]+|\b(?:401|403|404|500|503)\b') | ForEach-Object { $_.Value } | Select-Object -Unique
+            if ($codes) { Write-Host ('Web Deploy diagnostic codes: ' + ($codes -join ', ')) }
+            if ($output -match 'certificate|SSL|TLS|trust relationship') { Write-Host 'TLS/certificate-related diagnostic detected.' }
+            if ($output -match 'could not resolve|name resolution|remote name') { Write-Host 'DNS resolution diagnostic detected.' }
+            throw "Read-only Web Deploy check failed (exit $exit)."
+          }
+          Write-Host 'Read-only Web Deploy check passed.'
       - name: Deploy to AccuWeb Plesk
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           PLESK_DEPLOY_PASSWORD: ${{ secrets.PLESK_DEPLOY_PASSWORD }}
@@ -68,7 +93,7 @@ jobs:
           }
           $publishPath = (Resolve-Path ./publish).Path
           $source = "-source:contentPath=$publishPath"
-          $destination = '-dest:auto,computerName=https://64.27.52.66:8172/msdeploy.axd?site=cerebralops.in,userName=cerebral,password=' + $env:PLESK_DEPLOY_PASSWORD + ',authType=Basic'
-          $arguments = @('-verb:sync', $source, $destination, '-allowUntrusted', '-enableRule:AppOffline')
+          $destination = '-dest:auto,computerName=https://cerebralops.in:8172/msdeploy.axd?site=cerebralops.in,userName=cerebral,password=' + $env:PLESK_DEPLOY_PASSWORD + ',authType=Basic'
+          $arguments = @('-verb:sync', $source, $destination, '-enableRule:AppOffline')
           $process = Start-Process -FilePath $msdeployPath -ArgumentList $arguments -Wait -NoNewWindow -PassThru
           if ($process.ExitCode -ne 0) { throw "msdeploy failed with exit code $($process.ExitCode)." }
