@@ -50,6 +50,42 @@ jobs:
         with:
           name: CerebralOps-Net-publish
           path: CerebralOps-Net-publish.zip
+      - name: Diagnose Web Deploy TLS certificate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $hostName = 'cerebralops.in'
+          $tcp = [System.Net.Sockets.TcpClient]::new()
+          try {
+            $tcp.Connect($hostName, 8172)
+            $script:certificate = $null
+            $script:chainStatuses = @()
+            $callback = [System.Net.Security.RemoteCertificateValidationCallback]{
+              param($sender, $cert, $chain, $errors)
+              $script:certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cert)
+              if ($chain) { $script:chainStatuses = @($chain.ChainStatus | ForEach-Object { "$($_.Status): $($_.StatusInformation.Trim())" }) }
+              Write-Host "TLS policy errors: $errors"
+              return $true
+            }
+            $ssl = [System.Net.Security.SslStream]::new($tcp.GetStream(), $false, $callback)
+            try {
+              $ssl.AuthenticateAsClient($hostName)
+              $cert = $script:certificate
+              if (-not $cert) { throw 'The TLS endpoint did not provide a certificate.' }
+              Write-Host "Certificate subject: $($cert.Subject)"
+              Write-Host "Certificate issuer: $($cert.Issuer)"
+              Write-Host "Certificate thumbprint: $($cert.Thumbprint)"
+              Write-Host "Certificate valid from: $($cert.NotBefore.ToUniversalTime().ToString('u'))"
+              Write-Host "Certificate valid until: $($cert.NotAfter.ToUniversalTime().ToString('u'))"
+              $san = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' }
+              if ($san) { Write-Host "Subject alternative names: $($san.Format($false))" }
+              if ($script:chainStatuses.Count) { Write-Host "Certificate chain status: $($script:chainStatuses -join '; ')" } else { Write-Host 'Certificate chain status: no chain errors reported by TLS callback.' }
+            } finally {
+              $ssl.Dispose()
+            }
+          } finally {
+            $tcp.Dispose()
+          }
       - name: Verify Web Deploy access (read-only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
